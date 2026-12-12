@@ -48,10 +48,6 @@ export default function TopBar({ sidebarOpen, onToggleSidebar }) {
               ClearScope
             </span>
           </Link>
-
-          <span className="hidden xl:inline font-fragment text-[11px] text-[#757068] truncate ml-1">
-            Every requirement traced to the words that started it.
-          </span>
         </div>
 
         {/* Center: Glassy Quick Search */}

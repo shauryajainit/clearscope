@@ -70,14 +70,13 @@ export const TravelingTile = forwardRef(function TravelingTile(
           }`
           } rounded-tile px-6 pt-5 pb-6 text-left transition-colors duration-150`}
       >
-        <header className="flex items-center justify-between gap-gutter-sm mb-3">
-          <span
-            className={`font-fragment text-mono-xs uppercase tracking-wider ${activeStep >= 4 ? 'text-primary' : 'text-on-surface-variant'
-              }`}
-          >
-            {headerTitle}
-          </span>
-        </header>
+        {activeStep >= 4 && (
+          <header className="flex items-center justify-between gap-gutter-sm mb-3">
+            <span className="font-fragment text-mono-xs uppercase tracking-wider text-primary">
+              {headerTitle}
+            </span>
+          </header>
+        )}
 
         <div
           className={`relative flex items-center justify-between ${isHeroEditable ? 'gap-4' : 'gap-0'

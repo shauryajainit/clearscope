@@ -189,6 +189,18 @@ export function DesktopLandingStage({
       }
     });
 
+    // Explicitly guard fixed SVG overlay visibility by timeline window so lines never bleed onto Hero
+    if (traceSvgWrapRef.current) {
+      const showTraceSvg = time >= 0.98 && time <= 2.46;
+      traceSvgWrapRef.current.style.opacity = showTraceSvg ? '1' : '0';
+      traceSvgWrapRef.current.style.visibility = showTraceSvg ? 'visible' : 'hidden';
+    }
+    if (questionsSvgWrapRef.current) {
+      const showQSvg = time >= 2.42 && time <= 3.12;
+      questionsSvgWrapRef.current.style.opacity = showQSvg ? '1' : '0';
+      questionsSvgWrapRef.current.style.visibility = showQSvg ? 'visible' : 'hidden';
+    }
+
     // Sync Trace SVG connectors (draw in completely before t=1.50, retract cleanly during absorb)
     s1Paths.forEach((pEl, idx) => {
       const len = pEl.getTotalLength ? pEl.getTotalLength() : 220;
@@ -759,7 +771,7 @@ export function DesktopLandingStage({
       const dockEl = dockRefs.current[key];
       if (!dockEl) continue;
       const r = dockEl.getBoundingClientRect();
-      const scale = Math.max(0.45, Math.min(1.1, (r.width || baseWidth) / baseWidth));
+      const scale = Math.max(0.45, Math.min(key === 'brief' ? 1.25 : 1.1, (r.width || baseWidth) / baseWidth));
       const targetH = key === 'hero' ? heroHeight : dockedHeight;
       dockEl.style.height = `${Math.round(targetH * scale)}px`;
       const updatedR = dockEl.getBoundingClientRect();
@@ -1025,10 +1037,19 @@ export function DesktopLandingStage({
       }
 
       // Bottom-line words (all single-line quotes + bottom row of multi-line quotes):
-      // Rightmost takes shallowest lane, leftmost takes deepest lane — strictly below tile & button.
+      // When every target card sits cleanly below the tile, drop straight down to each card's exact y2
+      // for pure non-overlapping L-connectors; otherwise stagger lanes strictly below tile & button.
       const byRightFirst = [...bottomFloorItems].sort((a, b) => b.x1 - a.x1);
+      const allBelowTile =
+        byRightFirst.length > 0 && byRightFirst.every((it) => it.y2 >= safeFloorY + 6);
       byRightFirst.forEach((item, rank) => {
-        const dropY = Math.max(item.y1 + 24, safeFloorY) + rank * 14;
+        const dropY = allBelowTile
+          ? item.y2
+          : Math.max(item.y1 + 24, safeFloorY) + rank * 16;
+        const bendRatio =
+          byRightFirst.length <= 1
+            ? 0.5
+            : 0.28 + (rank / (byRightFirst.length - 1)) * 0.44;
         pathsByIdx[item.idx] = {
           id: `${prefix}-${item.idx}`,
           d: buildConnectorPath({
@@ -1037,10 +1058,9 @@ export function DesktopLandingStage({
             x2: item.x2,
             y2: item.y2,
             dropY,
-            tileExitX,
-            isVague: item.isVague,
-            waveSeed: item.idx,
-            cornerRadius: 10,
+            tileExitX: allBelowTile ? item.x2 : tileExitX,
+            bendRatio,
+            cornerRadius: 12,
           }),
           isVague: item.isVague,
         };
@@ -1069,7 +1089,7 @@ export function DesktopLandingStage({
       traceAbsorbVectorsRef.current = res.vectors;
       setTracePaths((prev) =>
         prev.length === res.paths.length &&
-        prev.every((p, i) => p.d === res.paths[i].d && p.isVague === res.paths[i].isVague)
+          prev.every((p, i) => p.d === res.paths[i].d && p.isVague === res.paths[i].isVague)
           ? prev
           : res.paths
       );
@@ -1105,10 +1125,14 @@ export function DesktopLandingStage({
     const scheduleMeasure = () => {
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
-        measureDocks();
-        measureConnectors();
-        if (!reducedMotion) {
-          syncDynamicEffects(currentTimeRef.current);
+        if (!reducedMotion && masterTlRef.current?.scrollTrigger) {
+          ScrollTrigger.refresh();
+      const liveTime = (masterTlRef.current?.scrollTrigger?.progress || 0) * TOTAL_TIMELINE_UNITS;
+      currentTimeRef.current = liveTime;
+      syncDynamicEffects(liveTime);
+        } else {
+          measureDocks();
+          measureConnectors();
         }
       });
     };
@@ -1130,6 +1154,9 @@ export function DesktopLandingStage({
     measureDocks();
     if (!reducedMotion && masterTlRef.current?.scrollTrigger) {
       ScrollTrigger.refresh();
+      const liveTime = (masterTlRef.current?.scrollTrigger?.progress || 0) * TOTAL_TIMELINE_UNITS;
+      currentTimeRef.current = liveTime;
+      syncDynamicEffects(liveTime);
     }
   }, [text, reducedMotion, measureDocks]);
 
@@ -1159,7 +1186,8 @@ export function DesktopLandingStage({
       const tileEls = tileBackdrop ? [tile, tileBackdrop] : [tile];
 
       const onRefreshInit = () => {
-        measureDocks();
+        // ScrollTrigger unpins stage before re-measuring; docks are measured in onRefresh
+        // once stage is back at its exact post-resize dimensions.
       };
       ScrollTrigger.addEventListener('refreshInit', onRefreshInit);
 
@@ -1188,8 +1216,7 @@ export function DesktopLandingStage({
       const step3FanPaths = frameRefs.current[3]?.querySelectorAll('path[data-draw-path]');
       if (step3FanPaths) {
         step3FanPaths.forEach((p) => {
-          const len = p.getTotalLength ? p.getTotalLength() : 220;
-          gsap.set(p, { strokeDasharray: len, strokeDashoffset: len });
+          gsap.set(p, { strokeDasharray: 100, strokeDashoffset: 100 });
         });
       }
 
@@ -1226,9 +1253,19 @@ export function DesktopLandingStage({
             ease: 'power2.inOut',
             inertia: false,
           },
-          onRefresh: () => {
+          onRefresh: (self) => {
+            measureDocks();
+            gsap.set(frames[0], { autoAlpha: 1, y: 0 });
+            [1, 2, 3, 4, 5].forEach((i) => {
+              if (frames[i]) gsap.set(frames[i], { autoAlpha: 0 });
+            });
+            const h = dockMetricsRef.current.hero;
+            gsap.set(tileEls, { x: h.x, y: h.y, scale: h.scale });
+            tl.invalidate().progress(self.progress);
+            const liveTime = self.progress * TOTAL_TIMELINE_UNITS;
+            currentTimeRef.current = liveTime;
             measureConnectors();
-            syncDynamicEffects(currentTimeRef.current);
+            syncDynamicEffects(liveTime);
           },
           onUpdate: (self) => {
             const p = self.progress;
@@ -1284,13 +1321,23 @@ export function DesktopLandingStage({
       // ---------------------------------------------------------
       const heroCopy = frames[0]?.querySelectorAll('[data-hero-fade]');
       if (heroCopy?.length) {
-        tl.to(heroCopy, { opacity: 0, y: -80, ease: 'power2.out', duration: 0.45 }, 0.02);
+        tl.fromTo(
+          heroCopy,
+          { opacity: 1, y: 0 },
+          { opacity: 0, y: -80, ease: 'power2.out', duration: 0.45 },
+          0.02
+        );
       }
-      tl.to(frames[0], { autoAlpha: 0, duration: 0.25 }, 0.35);
+      tl.fromTo(frames[0], { autoAlpha: 1, y: 0 }, { autoAlpha: 0, duration: 0.25 }, 0.35);
 
       // Continuous diagonal move up-left while scaling down directly into Step 1 dock
-      tl.to(
+      tl.fromTo(
         tileEls,
+        {
+          x: () => dockMetricsRef.current.hero.x,
+          y: () => dockMetricsRef.current.hero.y,
+          scale: () => dockMetricsRef.current.hero.scale,
+        },
         {
           x: () => dockMetricsRef.current.trace.x,
           y: () => dockMetricsRef.current.trace.y,
@@ -1370,10 +1417,36 @@ export function DesktopLandingStage({
       }
 
       // ---------------------------------------------------------
-      // STEP 3 -> STEP 4: BECOMING THE BRIEF (t: 4.0 -> 5.0)
+      // STEP 3 -> STEP 4: CLOSING RETRACT + BECOMING THE BRIEF (t: 3.96 -> 5.0)
       // ---------------------------------------------------------
-      tl.to(frames[3], { autoAlpha: 0, duration: 0.22 }, 4.0);
-      tl.to(frames[4], { autoAlpha: 1, duration: 0.26 }, 4.08);
+      if (statusCards?.length) {
+        tl.to(
+          statusCards,
+          {
+            opacity: 0,
+            y: -18,
+            scale: 0.9,
+            stagger: { each: 0.035, from: 'edges' },
+            duration: 0.24,
+            ease: 'power2.in',
+          },
+          3.96
+        );
+      }
+      if (step3FanPaths?.length) {
+        tl.to(
+          step3FanPaths,
+          {
+            strokeDashoffset: 100,
+            stagger: { each: 0.03, from: 'edges' },
+            duration: 0.24,
+            ease: 'power2.in',
+          },
+          4.02
+        );
+      }
+      tl.to(frames[3], { autoAlpha: 0, duration: 0.2 }, 4.2);
+      tl.to(frames[4], { autoAlpha: 1, duration: 0.26 }, 4.24);
       tl.to(
         tileEls,
         {
@@ -1383,7 +1456,7 @@ export function DesktopLandingStage({
           ease: 'power3.inOut',
           duration: 0.38,
         },
-        4.0
+        4.18
       );
 
       const briefParts = frames[4]?.querySelectorAll('[data-brief-part]');
@@ -1392,7 +1465,7 @@ export function DesktopLandingStage({
           briefParts,
           { opacity: 0, y: 14, scale: 0.96 },
           { opacity: 1, y: 0, scale: 1, stagger: 0.06, duration: 0.32, ease: 'power3.out' },
-          4.25
+          4.4
         );
       }
 
@@ -1435,6 +1508,9 @@ export function DesktopLandingStage({
       if (document.fonts?.ready) {
         document.fonts.ready.then(() => {
           ScrollTrigger.refresh();
+      const liveTime = (masterTlRef.current?.scrollTrigger?.progress || 0) * TOTAL_TIMELINE_UNITS;
+      currentTimeRef.current = liveTime;
+      syncDynamicEffects(liveTime);
         });
       }
 
@@ -1476,9 +1552,6 @@ export function DesktopLandingStage({
             <span className="w-2.5 h-2.5 rounded-sm bg-primary inline-block" aria-hidden="true" />
             <span className="font-headline text-label-lg text-on-surface tracking-tight">
               ClearScope
-            </span>
-            <span className="font-fragment text-mono-xs text-on-surface-variant ml-gutter-sm hidden lg:inline">
-              Every requirement traced to the words that started it.
             </span>
           </div>
           <nav aria-label="Primary" className="flex items-center gap-gutter-lg">
@@ -1539,20 +1612,18 @@ export function DesktopLandingStage({
               className="group flex items-center gap-gutter-sm"
             >
               <span
-                className={`font-fragment text-mono-xs transition-colors ${
-                  isActive
-                    ? 'text-on-surface'
-                    : 'text-on-surface-variant group-hover:text-on-surface'
-                }`}
+                className={`font-fragment text-mono-xs transition-colors ${isActive
+                  ? 'text-on-surface'
+                  : 'text-on-surface-variant group-hover:text-on-surface'
+                  }`}
               >
                 {item.label}
               </span>
               <span
-                className={`step-dot rounded-full transition-all ${
-                  isActive
-                    ? 'w-2.5 h-2.5 bg-primary shadow-[0_0_12px_#F07030]'
-                    : 'w-2 h-2 bg-outline group-hover:bg-primary'
-                }`}
+                className={`step-dot rounded-full transition-all ${isActive
+                  ? 'w-2.5 h-2.5 bg-primary shadow-[0_0_12px_#F07030]'
+                  : 'w-2 h-2 bg-outline group-hover:bg-primary'
+                  }`}
               />
             </a>
           );
@@ -1659,9 +1730,8 @@ export function DesktopLandingStage({
         >
           <div
             style={{ willChange: 'transform' }}
-            className={`w-full h-full prompt-tile-glass border ${
-              activeStep >= 4 ? 'border-primary/40' : 'border-outline'
-            } rounded-tile transition-colors duration-150`}
+            className={`w-full h-full prompt-tile-glass border ${activeStep >= 4 ? 'border-primary/40' : 'border-outline'
+              } rounded-tile transition-colors duration-150`}
           />
         </div>
       )}
@@ -1681,10 +1751,10 @@ export function DesktopLandingStage({
                   data-draw-path
                   d={p.d}
                   fill="none"
-                  stroke="#F07030"
-                  strokeWidth={p.isVague ? '2' : '1.5'}
+                  stroke={p.isVague ? '#F07030' : '#22C55E'}
+                  strokeWidth="2"
                   strokeLinecap="round"
-                  opacity={p.isVague ? '0.98' : '0.84'}
+                  opacity={p.isVague ? '0.96' : '0.92'}
                 />
               ))}
             </svg>
@@ -1773,9 +1843,6 @@ export function DesktopLandingStage({
                   pointerEvents: heroCopyHidden ? 'none' : 'auto',
                 }}
               >
-                <span className="font-fragment text-mono-xs uppercase tracking-widest text-primary inline-block mb-4">
-                  Scroll-Driven Requirement Tracer
-                </span>
                 <h1 className="font-headline text-[54px] lg:text-display-lg leading-[1.06] tracking-[-2.2px] font-bold text-on-surface text-balance mb-4">
                   Turn vague requests into <span className="text-primary">clear</span> decisions.
                 </h1>
@@ -1856,12 +1923,12 @@ export function DesktopLandingStage({
                 : 'absolute inset-0 flex items-center'
             }
           >
-            <div className="w-full max-w-5xl mx-auto xl:pr-16">
+            <div className="w-full max-w-6xl mx-auto xl:pr-20">
               <div
                 ref={traceCanvasRef}
-                className="bg-surface-container/40 border border-outline rounded-tile p-8 pb-14 relative min-h-[480px]"
+                className="bg-surface-container/40 border border-outline rounded-tile p-9 pb-12 relative min-h-[540px]"
               >
-                <div className="flex items-center justify-end mb-7">
+                <div className="flex items-center justify-end mb-6">
                   <h2 className="font-headline text-headline-md text-on-surface">
                     Tracing the words
                   </h2>
@@ -1880,19 +1947,19 @@ export function DesktopLandingStage({
                         data-draw-path
                         d={p.d}
                         fill="none"
-                        stroke="#F07030"
-                        strokeWidth={p.isVague ? '2' : '1.5'}
+                        stroke={p.isVague ? '#F07030' : '#22C55E'}
+                        strokeWidth="2"
                         strokeLinecap="round"
-                        opacity={p.isVague ? '0.98' : '0.84'}
+                        opacity={p.isVague ? '0.96' : '0.92'}
                       />
                     ))}
                   </svg>
                 )}
 
-                <div className="grid grid-cols-12 gap-6 items-start relative z-10">
-                  <div className="col-span-12 md:col-span-4 pt-2">
+                <div className="flex flex-col gap-8 relative z-10">
+                  <div className="w-[560px] max-w-full -mt-2">
                     {reducedMotion ? (
-                      <div className="w-[330px] max-w-full">
+                      <div className="w-[560px] max-w-full">
                         <TravelingTile
                           text={text}
                           tokens={analysis.tokens}
@@ -1909,38 +1976,45 @@ export function DesktopLandingStage({
                           dockRefs.current.trace = el;
                         }}
                         aria-hidden="true"
-                        className="w-[330px] max-w-full min-h-[120px] pointer-events-none"
+                        className="w-[560px] max-w-full min-h-[164px] pointer-events-none"
                       />
                     )}
                   </div>
 
-                  <div className="col-span-12 md:col-span-6 md:col-start-7 flex flex-col justify-center gap-2.5 min-h-[260px]">
-                    {analysis.classifications.map((c) => (
-                      <div
-                        key={c.id}
-                        data-trace-card={c.id}
-                        data-span-target={c.spanId || ''}
-                        data-vague-target={c.vagueId || ''}
-                        className={`bg-surface-container border ${
-                          c.kind === 'vague' ? 'border-primary/50' : 'border-outline'
-                        } rounded-md p-3 flex items-center justify-between gap-3`}
-                      >
-                        <span
-                          className={`font-crimson-italic text-quote-md truncate ${
-                            c.kind === 'vague' ? 'text-primary' : 'text-on-surface'
-                          }`}
+                  <div className="w-full max-w-[560px] ml-auto flex flex-col justify-center gap-3.5">
+                    {[...analysis.classifications].reverse().map((c, idx) => {
+                      const offsets = ['md:mr-6', 'md:mr-0', 'md:mr-10'];
+                      return (
+                        <div
+                          key={c.id}
+                          data-trace-card={c.id}
+                          data-span-target={c.spanId || ''}
+                          data-vague-target={c.vagueId || ''}
+                          className={`bg-surface-container border ${c.kind === 'vague' ? 'border-primary/50' : 'border-success/45'
+                            } rounded-md px-5 py-4 space-y-1 ${offsets[idx % offsets.length]}`}
                         >
-                          “{c.word}”
-                        </span>
-                        <span
-                          className={`font-fragment text-mono-xs shrink-0 ${
-                            c.kind === 'vague' ? 'text-primary' : 'text-on-success-container'
-                          }`}
-                        >
-                          {c.badge}
-                        </span>
-                      </div>
-                    ))}
+                          <div className="flex items-center justify-between gap-3">
+                            <span
+                              className={`font-crimson-italic text-[22px] leading-snug truncate ${c.kind === 'vague' ? 'text-primary' : 'text-on-surface'
+                                }`}
+                            >
+                              “{c.word}”
+                            </span>
+                            <span
+                              className={`font-fragment text-xs shrink-0 ${c.kind === 'vague' ? 'text-primary' : 'text-on-success-container'
+                                }`}
+                            >
+                              {c.badge}
+                            </span>
+                          </div>
+                          <p className="text-xs text-on-surface-variant">
+                            {c.kind === 'vague'
+                              ? 'Subjective wording flagged by lexicon — needs a concrete client decision.'
+                              : 'Exact quote verified verbatim in code — never assumed or paraphrased.'}
+                          </p>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1962,12 +2036,12 @@ export function DesktopLandingStage({
                 : 'absolute inset-0 flex items-center'
             }
           >
-            <div className="w-full max-w-5xl mx-auto xl:pr-16">
+            <div className="w-full max-w-6xl mx-auto xl:pr-20">
               <div
                 ref={questionsCanvasRef}
-                className="bg-surface-container/40 border border-outline rounded-tile p-8 pb-14 relative min-h-[480px]"
+                className="bg-surface-container/40 border border-outline rounded-tile p-9 pb-12 relative min-h-[540px]"
               >
-                <div className="flex items-center justify-end mb-7">
+                <div className="flex items-center justify-end mb-6">
                   <h2 className="font-headline text-headline-md text-on-surface">
                     Questions on the tile
                   </h2>
@@ -1996,9 +2070,9 @@ export function DesktopLandingStage({
                 )}
 
                 <div className="grid grid-cols-12 gap-6 items-start relative z-10">
-                  <div className="col-span-12 md:col-span-4 pt-2">
+                  <div className="col-span-12 md:col-span-5 md:pt-12">
                     {reducedMotion ? (
-                      <div className="w-[330px] max-w-full">
+                      <div className="w-[460px] max-w-full">
                         <TravelingTile
                           text={text}
                           tokens={analysis.tokens}
@@ -2015,30 +2089,31 @@ export function DesktopLandingStage({
                           dockRefs.current.questions = el;
                         }}
                         aria-hidden="true"
-                        className="w-[330px] max-w-full min-h-[120px] pointer-events-none"
+                        className="w-[460px] max-w-full min-h-[150px] pointer-events-none"
                       />
                     )}
                   </div>
 
-                  <div className="col-span-12 md:col-span-6 md:col-start-7 flex flex-col justify-center gap-3">
+                  <div className="col-span-12 md:col-span-6 md:col-start-7 flex flex-col justify-center gap-4">
                     {vagueQuestions.length > 0 ? (
-                      vagueQuestions.map((q) => (
+                      vagueQuestions.map((q, idx) => (
                         <div
                           key={q.id}
                           data-question-bubble={q.id}
                           data-span-target={q.spanId || ''}
                           data-vague-target={q.vagueId || ''}
-                          className="bg-surface-container border border-outline rounded-md p-3.5 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.6)]"
+                          className={`bg-surface-container border border-outline rounded-md p-5 shadow-[0_8px_24px_-8px_rgba(0,0,0,0.6)] ${idx % 2 === 1 ? 'md:ml-6' : 'md:mr-4'
+                            }`}
                         >
-                          <header className="mb-1 flex items-center justify-between gap-2">
-                            <span className="font-fragment text-mono-xs text-primary">
+                          <header className="mb-2 flex items-center justify-between gap-2">
+                            <span className="font-fragment text-xs text-primary">
                               FROM “{q.word.toUpperCase()}”
                             </span>
-                            <span className="font-fragment text-mono-xs text-on-surface-variant">
+                            <span className="font-fragment text-xs text-on-surface-variant">
                               {q.category}
                             </span>
                           </header>
-                          <p className="text-body-sm text-on-surface mb-2.5 text-balance">
+                          <p className="text-[16px] leading-snug text-on-surface mb-3 text-balance">
                             {q.question}
                           </p>
                           <div className="flex flex-wrap gap-1.5">
@@ -2053,11 +2128,10 @@ export function DesktopLandingStage({
                                     stopAutoScroll();
                                     onToggleAnswer(q.id, chip.label);
                                   }}
-                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-fragment text-mono-xs transition-colors ${
-                                    isSelected
-                                      ? 'bg-primary/15 border-primary text-primary'
-                                      : 'bg-surface-container-high border-outline text-on-surface-variant hover:border-primary hover:text-on-surface'
-                                  }`}
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border font-fragment text-mono-xs transition-colors ${isSelected
+                                    ? 'bg-primary/15 border-primary text-primary'
+                                    : 'bg-surface-container-high border-outline text-on-surface-variant hover:border-primary hover:text-on-surface'
+                                    }`}
                                 >
                                   {chip.icon && (
                                     <span
@@ -2108,17 +2182,18 @@ export function DesktopLandingStage({
                 : 'absolute inset-0 flex items-center'
             }
           >
-            <div className="w-full max-w-4xl mx-auto xl:pr-12">
-              <div className="bg-surface-container/40 border border-outline rounded-tile p-8 relative">
+            <div className="w-full max-w-6xl mx-auto xl:pr-20">
+              <div className="bg-surface-container/40 border border-outline rounded-tile p-9 pb-12 relative min-h-[628px] flex flex-col">
                 <div className="flex items-center justify-end mb-6">
                   <h2 className="font-headline text-headline-md text-on-surface">
                     Baseline check
                   </h2>
                 </div>
 
-                <div className="flex flex-col items-center mb-5">
+                <div className="my-auto">
+                <div className="flex flex-col items-center">
                   {reducedMotion ? (
-                    <div className="w-[406px] max-w-full">
+                    <div className="w-[560px] max-w-full">
                       <TravelingTile
                         text={text}
                         tokens={analysis.tokens}
@@ -2135,61 +2210,81 @@ export function DesktopLandingStage({
                         dockRefs.current.baseline = el;
                       }}
                       aria-hidden="true"
-                      className="w-[406px] max-w-full min-h-[92px] pointer-events-none"
+                      className="w-[560px] max-w-full min-h-[120px] pointer-events-none"
                     />
                   )}
-
-                  <svg className="w-full max-w-lg h-10 mt-1" viewBox="0 0 480 40" fill="none" aria-hidden="true">
-                    {analysis.baseline.map((b, idx) => {
-                      const xs = [48, 144, 240, 336, 432];
-                      const x = xs[idx] ?? 240;
-                      const stroke =
-                        b.status === 'Clear'
-                          ? '#22C55E'
-                          : b.status === 'Vague'
-                            ? '#F07030'
-                            : 'rgba(239, 68, 68, 0.55)';
-                      return (
-                        <path
-                          key={b.key}
-                          data-draw-path
-                          d={`M 240 0 L ${x} 38`}
-                          stroke={stroke}
-                          strokeWidth={b.status === 'Missing' ? '1.2' : '1.4'}
-                          strokeDasharray={b.status === 'Vague' ? '3 3' : undefined}
-                        />
-                      );
-                    })}
-                  </svg>
                 </div>
 
-                <div className="flex flex-col md:flex-row items-center gap-5">
-                  <div className="grid grid-cols-5 gap-2.5 flex-1 w-full">
-                    {analysis.baseline.map((b) => (
-                      <div
-                        key={b.key}
-                        data-baseline-card
-                        className={`bg-surface-container border ${
+                <div className="flex flex-col md:flex-row items-end gap-5">
+                  <div className="flex-1 w-full flex flex-col">
+                    <svg
+                      className="w-full h-14 block overflow-visible"
+                      viewBox="0 0 500 56"
+                      preserveAspectRatio="none"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      {analysis.baseline.map((b, idx) => {
+                        const xs = [50, 150, 250, 350, 450];
+                        const x = xs[idx] ?? 250;
+                        const stroke =
                           b.status === 'Clear'
-                            ? 'border-success/50'
+                            ? '#22C55E'
                             : b.status === 'Vague'
-                              ? 'border-primary/50'
-                              : 'border-error/40'
-                        } rounded-md p-3 flex flex-col justify-between gap-3 min-w-0`}
-                      >
-                        <span className="text-label-md text-on-surface leading-snug break-words">
-                          {b.label}
-                        </span>
-                        <span
-                          role="status"
-                          className={`inline-flex self-start px-2 py-0.5 rounded-sm font-fragment text-mono-xs ${badgeClasses(
-                            b.status
-                          )}`}
-                        >
-                          {b.status}
-                        </span>
-                      </div>
-                    ))}
+                              ? '#F07030'
+                              : 'rgba(239, 68, 68, 0.65)';
+                        return (
+                          <path
+                            key={b.key}
+                            data-draw-path
+                            pathLength="100"
+                            d={`M 250 0 C 250 28, ${x} 24, ${x} 56`}
+                            stroke={stroke}
+                            strokeWidth={b.status === 'Missing' ? '1.3' : '1.6'}
+                          />
+                        );
+                      })}
+                    </svg>
+                    <div className="grid grid-cols-5 gap-3 w-full">
+                      {analysis.baseline.map((b) => {
+                        const hints = {
+                          scope: 'Pages & core features',
+                          timeline: 'Target launch date',
+                          content: 'Copy, logo & assets',
+                          acceptance: 'Revisions & sign-off',
+                          budget: 'Price & constraints',
+                        };
+                        return (
+                          <div
+                            key={b.key}
+                            data-baseline-card
+                            className={`bg-surface-container border ${b.status === 'Clear'
+                              ? 'border-success/50'
+                              : b.status === 'Vague'
+                                ? 'border-primary/50'
+                                : 'border-error/40'
+                              } rounded-md p-4 flex flex-col justify-between gap-3 min-w-0 min-h-[124px]`}
+                          >
+                            <div>
+                              <span className="block text-[15.5px] font-medium text-on-surface leading-snug break-words">
+                                {b.label}
+                              </span>
+                              <span className="mt-1 block text-xs text-on-surface-variant leading-snug">
+                                {hints[b.key] || 'Checked in code'}
+                              </span>
+                            </div>
+                            <span
+                              role="status"
+                              className={`inline-flex self-start px-2.5 py-0.5 rounded-sm font-fragment text-xs ${badgeClasses(
+                                b.status
+                              )}`}
+                            >
+                              {b.status}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   <div className="bg-surface-container border border-outline rounded-md p-4 flex items-center gap-4 shrink-0">
@@ -2227,6 +2322,7 @@ export function DesktopLandingStage({
                     </div>
                   </div>
                 </div>
+                </div>
               </div>
             </div>
           </section>
@@ -2246,8 +2342,8 @@ export function DesktopLandingStage({
                 : 'absolute inset-0 flex items-center'
             }
           >
-            <div className="w-full max-w-4xl mx-auto xl:pr-12">
-              <div className="bg-surface-container/40 border border-outline rounded-tile p-8 relative">
+            <div className="w-full max-w-6xl mx-auto xl:pr-20">
+              <div className="bg-surface-container/40 border border-outline rounded-tile p-9 pb-12 relative min-h-[628px] flex flex-col justify-between">
                 <div className="flex items-center justify-end mb-5">
                   <h2 className="font-headline text-headline-md text-on-surface">
                     Becoming the brief
@@ -2270,9 +2366,9 @@ export function DesktopLandingStage({
                   </header>
 
                   <div className="space-y-3 mb-5">
-                    <div className="flex items-center justify-between gap-4">
+                    <div className="w-full">
                       {reducedMotion ? (
-                        <div className="w-[395px] max-w-full">
+                        <div className="w-[700px] max-w-full mx-auto">
                           <TravelingTile
                             text={text}
                             tokens={analysis.tokens}
@@ -2289,15 +2385,9 @@ export function DesktopLandingStage({
                             dockRefs.current.brief = el;
                           }}
                           aria-hidden="true"
-                          className="w-[395px] max-w-full min-h-[84px] pointer-events-none"
+                          className="w-[700px] max-w-full mx-auto min-h-[120px] pointer-events-none"
                         />
                       )}
-                      <span
-                        data-brief-part
-                        className="font-fragment text-mono-xs text-on-surface-variant shrink-0 hidden sm:inline"
-                      >
-                        1. ORIGINAL REQUEST · TRACED
-                      </span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2494,7 +2584,7 @@ export function DesktopLandingStage({
               className="w-full max-w-4xl pt-4 border-t border-outline-variant flex flex-col sm:flex-row items-center justify-between gap-4 text-on-surface-variant"
             >
               <span className="font-fragment text-mono-xs">
-                ClearScope · Every requirement traced to the words that started it.
+                ClearScope
               </span>
               <span className="font-fragment text-mono-xs">
                 Every requirement traced to the words that started it.
