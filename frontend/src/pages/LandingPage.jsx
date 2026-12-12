@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useScope } from '../context/ScopeContext.jsx';
 import { copyText } from '../lib/export.js';
 import {
@@ -9,10 +10,31 @@ import {
 import { analyze as apiAnalyze } from '../api.js';
 import { DesktopLandingStage } from '../components/landing/DesktopLandingStage.jsx';
 import { MobileLandingView } from '../components/landing/MobileLandingView.jsx';
+import { KineticIntro, shouldPlayIntro } from '../components/KineticIntro.jsx';
+import { ParticleWaveBackground } from '../components/ParticleWaveBackground.jsx';
 import '../styles/landing.css';
 
 export default function LandingPage() {
   const { serverHealth } = useScope();
+  const location = useLocation();
+
+  const prevSearchRef = useRef(location.search);
+  const [showIntro, setShowIntro] = useState(() => shouldPlayIntro(location.search));
+  const [introRunKey, setIntroRunKey] = useState(0);
+
+  const handleIntroComplete = useCallback(() => {
+    setShowIntro(false);
+  }, []);
+
+  useEffect(() => {
+    if (prevSearchRef.current === location.search) return;
+    prevSearchRef.current = location.search;
+    const params = new URLSearchParams(location.search);
+    if (params.get('intro') === '1' && shouldPlayIntro(location.search)) {
+      setShowIntro(true);
+      setIntroRunKey((k) => k + 1);
+    }
+  }, [location.search]);
 
   const [text, setText] = useState(DEFAULT_LANDING_MESSAGE);
   const [selectedAnswers, setSelectedAnswers] = useState({});
@@ -151,6 +173,13 @@ export default function LandingPage() {
 
   return (
     <div className="landing-root min-h-dvh bg-surface text-on-surface relative selection:bg-primary selection:text-on-primary">
+      {showIntro && (
+        <KineticIntro
+          key={introRunKey}
+          onComplete={handleIntroComplete}
+        />
+      )}
+      <ParticleWaveBackground />
       <DesktopLandingStage
         text={text}
         analysis={analysis}
